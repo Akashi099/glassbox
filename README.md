@@ -191,6 +191,64 @@ Load pre-captured ledger state from a JSON snapshot during debugging:
 glassbox debug --snapshot ./state.json --network testnet <transaction-hash>
 ```
 
+### Replaying XDR and Snapshot Inputs Without RPC
+
+All three input modes below work fully offline — no Stellar RPC endpoint, credentials, or
+network passphrase are required. The only prerequisite is a built `glassbox-sim` binary
+(see [Getting Started](#getting-started)).
+
+**From a raw base64 XDR envelope file** (`TransactionEnvelope`):
+
+```bash
+# Assumes: local file tx.xdr contains a base64-encoded TransactionEnvelope
+glassbox debug --xdr-file tx.xdr
+```
+
+**From a structured JSON envelope file**:
+
+```bash
+# Assumes: local file tx.json contains a JSON-serialized transaction envelope
+glassbox debug --json-file tx.json
+```
+
+**From a snapshot registry** (ledger entries saved by a previous `--save-snapshots` run):
+
+```bash
+# Assumes: snapshots/my-tx.json exists and was produced by --save-snapshots
+glassbox debug --load-snapshots ./snapshots/my-tx.json
+```
+
+Optionally decode a raw XDR value to JSON before replaying it:
+
+```bash
+# Decode a base64 ledger entry to inspect its content
+glassbox xdr --data <base64-xdr> --format json --type ledger-entry
+```
+
+To generate a large benchmark snapshot file offline (for regression or performance
+testing), use the `generate-xdr-snapshot` utility binary:
+
+```bash
+# Assumes: Go toolchain available; builds to ./bin/generate-xdr-snapshot
+go build -o ./bin/generate-xdr-snapshot ./cmd/generate-xdr-snapshot
+
+# Generate 1 000 000 XDR entries (default) to snapshot_1m.json
+./bin/generate-xdr-snapshot -output snapshot_1m.json
+
+# Reproducible run with an explicit random seed
+./bin/generate-xdr-snapshot -output snapshot_1m.json -seed 42
+
+# Diff two snapshots to identify changes
+./bin/generate-xdr-snapshot -diff base.json -diff-target target.json
+```
+
+The snapshot format is soroban-cli compatible:
+`{"ledgerEntries": [["<BASE64_KEY>", "<BASE64_VALUE>"], ...]}`
+
+See [docs/snapshot-deduplication.md](docs/snapshot-deduplication.md) for how duplicate
+ledger entries are handled during replay, and [docs/sandboxed-replay.md](docs/sandboxed-replay.md)
+for isolating replay in a sandbox environment.
+
 ### Audit Log Signing (software / HSM)
 
 `Glassbox` can generate a deterministic, signed audit log from a JSON payload.
@@ -266,6 +324,135 @@ The command prints the signed audit log JSON to stdout so it can be redirected t
 
 For platform-specific module paths, YubiKey setup, and troubleshooting, see [docs/audit-signing.md](docs/audit-signing.md).
 
+### Installation and Configuration
+
+#### Installing Glassbox
+
+Download a pre-built release binary for your platform from the
+[Releases](https://github.com/dotandev/glassbox/releases) page and place it on your
+`PATH`, **or** build from source (requires Go 1.26+ and Rust 1.86.0+):
+
+```bash
+# Build the Go CLI
+go build -o glassbox ./cmd/glassbox
+
+# Build the Rust simulator (required for local simulation)
+cd simulator && cargo build --release && cd ..
+```
+
+Verify the installation and confirm both components are present:
+
+```bash
+glassbox version
+glassbox doctor
+```
+
+`glassbox doctor --fix` builds and installs the simulator binary automatically if it is
+missing.
+
+#### Initializing a project
+
+Run the setup wizard in a contract directory to generate a `Glassbox.toml` config file,
+`.glassbox/` cache layout, and an `overrides/` directory:
+
+```bash
+# Interactive setup (default)
+glassbox init
+
+# Non-interactive: testnet, pre-filled RPC URL
+glassbox init --network testnet --rpc-url https://soroban-testnet.stellar.org
+```
+
+`glassbox init` creates these paths (all relative to the project root):
+
+| Path | Purpose |
+|------|---------|
+| `Glassbox.toml` | Project config: network, RPC URL, network passphrase |
+| `.glassbox/cache/` | Transaction and ledger cache |
+| `.glassbox/snapshots/` | Saved ledger state snapshots |
+| `.glassbox/traces/` | Exported trace files |
+| `overrides/` | Mock ledger entry overrides |
+| `wasm/` | Local WASM contract binaries |
+
+Pass `--force` to overwrite an existing `Glassbox.toml` without prompting.
+
+#### Global flags
+
+These flags are accepted by every subcommand:
+
+| Flag | Env variable | Description |
+|------|-------------|-------------|
+| `--log-level` | — | `trace`, `debug`, `info`, `warn`, `error` |
+| `--verbose` | — | Equivalent to `--log-level=debug` |
+| `--no-color` | `NO_COLOR` / `GLASSBOX_NO_COLOR` | Disable ANSI color output |
+| `--non-interactive` | — | Disable prompts and spinners (auto-detected in CI) |
+| `--rpc-url` | — | Custom RPC endpoint URL |
+| `--rpc-token` | `GLASSBOX_RPC_TOKEN` | RPC authentication token |
+| `--profile` | — | Enable CPU/memory profiling and write a flamegraph |
+| `--json` / `--format json` | — | Machine-readable JSON output for automation |
+
+See [docs/environment-variables.md](docs/environment-variables.md) for the full list of
+environment variables and [docs/exit-codes.md](docs/exit-codes.md) for all exit codes.
+
+### Source Mapping
+
+Source mapping resolves a WASM instruction address to the Rust source file and line
+number that produced it, using DWARF debug information embedded in the WASM binary.
+It activates automatically during `glassbox debug` when the binary contains debug
+sections.
+
+#### Controlling source mapping in `glassbox debug`
+
+| Flag | Description |
+|------|-------------|
+| `--contract-source <dir>` | Path to the Rust source directory for path resolution |
+| `--build-manifest <path>` | Path to `glassbox-build-manifest.json` for reproducible mapping |
+| `--source-alias <json-file>` | JSON file mapping embedded source paths to local filesystem paths |
+| `--skip-source-mapping` | Disable source mapping entirely for this run |
+
+The build manifest path can also be set via `GLASSBOX_BUILD_MANIFEST` or the
+`build_manifest_path` key in `Glassbox.toml`.
+
+#### Auditing a single address with `sourcemap explain`
+
+`sourcemap explain` traces every resolution stage so you can see exactly why an address
+resolved (or failed to resolve):
+
+```bash
+# Assumes: contract.wasm is a debug build containing DWARF sections
+glassbox sourcemap explain --wasm ./contract.wasm --addr 0x1234
+
+# JSON output for tooling
+glassbox sourcemap explain --wasm ./contract.wasm --addr 0x1234 --format json
+
+# Resolve via contract ID (source-discovery mode; requires network)
+glassbox sourcemap explain --contract-id CABC...XYZ --addr 0x1234
+
+# Override the project root used for relative path resolution
+glassbox sourcemap explain --wasm ./contract.wasm --addr 0x1234 \
+  --project-root /home/user/my-contract
+```
+
+Output fields: `stage`, `accepted`, `reason`, `location`, `quality`
+(`full | partial | heuristic | unknown`), and `confidence` (0–100).
+
+#### Building a WASM binary with debug symbols
+
+```bash
+# Cargo: preserve DWARF sections in the release WASM
+cargo build --target wasm32-unknown-unknown --release \
+  -- -C debuginfo=2
+
+# Or set in Cargo.toml:
+# [profile.release]
+# debug = true
+```
+
+For troubleshooting missing source links, stripped binaries, and path alias
+configuration see [docs/source-mapping-troubleshooting.md](docs/source-mapping-troubleshooting.md).
+For the classification of resolved source origins see
+[docs/source-origin-classification.md](docs/source-origin-classification.md).
+
 ### Protocol Handler
 
 Glassbox registers a custom `glassbox://` URI scheme, allowing external tools (browsers,
@@ -325,31 +512,190 @@ Unregister the handler when no longer needed:
 glassbox protocol:unregister
 ```
 
-### Session Management
+### Audit Bundle: Pack and Verify
+
+An audit bundle is a `.auditbundle` ZIP archive that groups one or more signed audit log
+files with a public key catalog and a SHA-256 integrity manifest. It is the portable
+artifact for sharing, archiving, or reviewing a set of signed simulation records.
+
+#### Generating a signing key pair
 
 ```bash
-# Debug a transaction and save the session
+# Writes audit-signing-key.private.pem and audit-signing-key.public.pem to ./keys/
+glassbox audit:keygen --output-dir ./keys
+
+# Custom base filename
+glassbox audit:keygen --output-dir ./keys --key-name project-audit-key
+```
+
+Keep the private key outside version control. The public key is embedded in every bundle
+and is the only artifact needed to verify signatures.
+
+#### Signing a payload (producing a signed audit log)
+
+```bash
+# Sign from an inline JSON payload
+glassbox audit:sign \
+  --payload '{"input":{},"state":{},"events":[],"timestamp":"2026-01-01T00:00:00.000Z"}' \
+  --software-private-key ./keys/audit-signing-key.private.pem \
+  > signed-run-1.json
+
+# Sign from a file; wrap output in a schema-versioned envelope
+glassbox audit:sign \
+  --payload-file payload.json \
+  --software-private-key ./keys/audit-signing-key.private.pem \
+  --json \
+  > signed-run-2.json
+```
+
+#### Packing a bundle
+
+```bash
+# Pack two signed logs into a bundle
+# Assumes: signed-run-1.json and signed-run-2.json exist
+glassbox bundle:pack signed-run-1.json signed-run-2.json \
+  --output ./bundles/sprint-42 \
+  --desc "Sprint 42 audit bundle"
+# Writes ./bundles/sprint-42.auditbundle
+```
+
+#### Verifying a bundle
+
+```bash
+# Full three-phase verification: bundle integrity → signature validity → trust policy
+glassbox bundle:verify ./bundles/sprint-42.auditbundle
+
+# Machine-readable output for CI
+glassbox bundle:verify ./bundles/sprint-42.auditbundle --json
+
+# Restrict which key IDs are trusted
+glassbox bundle:verify ./bundles/sprint-42.auditbundle \
+  --allowed-keys project-audit-key
+
+# Fail if any log entry is unsigned
+glassbox bundle:verify ./bundles/sprint-42.auditbundle --require-all-signed
+
+# Strict mode: fail if any ZIP member is absent from the bundle manifest
+glassbox bundle:verify ./bundles/sprint-42.auditbundle --strict
+```
+
+#### Verifying a single signed log
+
+```bash
+# Verify a standalone signed audit log
+# Assumes: audit-signing-key.public.pem exists and matches the key used to sign
+glassbox audit:verify \
+  --audit-log signed-run-1.json \
+  --public-key "$(cat ./keys/audit-signing-key.public.pem)"
+
+# Chain verification: confirm this log follows a known previous log
+glassbox audit:verify \
+  --audit-log signed-run-2.json \
+  --previous-signature-hash <hex-sha256-of-signed-run-1>
+
+# Apply a trust policy from a JSON config
+glassbox audit:verify \
+  --audit-log signed-run-1.json \
+  --policy-config ./trust-policy.json
+```
+
+For the full flag reference, chain-linking protocol, and trust policy schema see
+[docs/audit-verify-command.md](docs/audit-verify-command.md),
+[docs/audit-bundle-contents.md](docs/audit-bundle-contents.md), and
+[docs/audit-verify-policy.md](docs/audit-verify-policy.md).
+
+### Session Management
+
+A session is a persisted debug context stored in `~/.Glassbox/sessions.db`. It records
+the transaction hash or input envelope, simulation results, network, and any named
+bookmark so you can pause work and pick it back up later.
+
+#### Saving a session
+
+```bash
+# Debug a transaction, then save the session that was created
 glassbox debug --network testnet <transaction-hash>
 glassbox session save
 
-# Save with a name for easy reference
+# Save with a human-readable bookmark name (max 128 characters)
 glassbox session save --name payroll-bug
 
-# List all saved sessions
+# Assign a custom session ID and pin an RPC endpoint to this session
+glassbox session save --id my-session-001 --pin-endpoint https://soroban-testnet.stellar.org
+
+# Preview what would be saved (DB path, session ID) without writing anything
+glassbox session save --plan
+```
+
+#### Listing and inspecting sessions
+
+```bash
+# List all saved sessions (shows ID, name, network, last accessed, tx hash)
 glassbox session list
 
-# Resume a session
-glassbox session resume <session-id>
-
-# Delete a session
-glassbox session delete <session-id>
-
-# Recover a session left by a crashed process
-glassbox session recover
-
-# Check sessions for schema and integrity problems
-glassbox session doctor
+# Check the advisory lock state for a specific session
+glassbox session lock:status <session-id>
 ```
+
+#### Resuming a session
+
+```bash
+# Resume by session ID or bookmark name
+glassbox session resume <session-id-or-name>
+
+# Open read-only: skip schema migrations, warn if schema is stale
+glassbox session resume <session-id-or-name> --read-only
+```
+
+#### Recovering an interrupted session
+
+If the process was killed or crashed mid-run, an orphaned checkpoint may remain at
+`~/.Glassbox/active_session.json`:
+
+```bash
+# Detect the orphaned checkpoint, validate it, remove stale advisory locks,
+# and restore the session — no flags required
+glassbox session recover
+```
+
+`session recover` checks for a live process holding the lock before removing it. If
+another Glassbox process is actively running, recovery is refused.
+
+#### Maintenance
+
+```bash
+# Run diagnostics on all sessions; remove stale temp and lock files
+glassbox session doctor
+
+# Preview pending schema migration steps without touching the database
+glassbox session migrate --dry-run
+
+# Limit the dry-run to a single session
+glassbox session migrate --dry-run --id <session-id>
+
+# Delete a session permanently
+glassbox session delete <session-id>
+```
+
+#### Session encryption
+
+Sensitive session fields can be encrypted at rest:
+
+```bash
+# Encrypt with a passphrase (prompted interactively)
+export GLASSBOX_SESSION_ENCRYPTION=true
+export GLASSBOX_SESSION_KEY_PASSPHRASE=my-passphrase
+glassbox session save --name encrypted-session
+
+# Use the env key provider (reads passphrase from GLASSBOX_SESSION_KEY_PASSPHRASE)
+export GLASSBOX_SESSION_KEY_PROVIDER=env
+```
+
+Sessions are stored in `~/.Glassbox/sessions.db`. Advisory lock files live in
+`~/.Glassbox/locks/`. See [docs/session-reference.md](docs/session-reference.md) for the
+complete flag reference, [docs/session-recovery-decision.md](docs/session-recovery-decision.md)
+for the recovery decision flowchart, and [docs/session-locking.md](docs/session-locking.md)
+for concurrent-write conflict behaviour.
 
 ### Cache Management
 
@@ -407,20 +753,32 @@ glassbox version --json
 
 - **[Navigation Map](docs/navigation-map.md)**: Goal-oriented journey index — find the right document for debugging, session management, signing, automation, observability, and security review without searching every guide.
 - **[Session Subcommand Reference](docs/session-reference.md)**: Single-page reference for every `glassbox session` subcommand: flags, examples, exit codes, and conflict policies.
+- **[Session Recovery Decision](docs/session-recovery-decision.md)**: Decision flowchart for `session recover`: when recovery proceeds, when it refuses, and what to do when both paths fail.
+- **[Session Locking](docs/session-locking.md)**: Advisory lock protocol, concurrent-write conflict behaviour, and `SESSION_WRITE_CONFLICT` resolution.
+- **[Session Doctor Examples](docs/session-doctor-examples.md)**: Annotated examples of `session doctor` output with remediation steps.
 - **[Troubleshooting Index](docs/troubleshooting-index.md)**: Symptom-oriented index that routes common setup, RPC, source-map, session, and signing symptoms to the right existing troubleshooting page without duplicating procedures.
 - **[Observability Troubleshooting](docs/observability-troubleshooting.md)**: Practical guide to logs, Prometheus metrics, OpenTelemetry traces, telemetry events, correlation IDs, and collection failure diagnosis.
 - **[Source Mapping](docs/source-mapping.md)**: Implementation details for mapping WASM failures to Rust source code.
+- **[Source Mapping Troubleshooting](docs/source-mapping-troubleshooting.md)**: Diagnosing missing source links, stripped binaries, and path alias mismatches.
+- **[Source Origin Classification](docs/source-origin-classification.md)**: How resolved source origins are classified (`full`, `partial`, `heuristic`, `unknown`) and what each quality level means.
 - **[JSON CLI Output](docs/json-output.md)**: Machine-readable `--json` / `--format json` options for automation.
 - **[Audit Log Signing](docs/audit-signing.md)**: Software and HSM signing for audit logs.
 - **[Audit KMS Signing](docs/audit-kms-signing.md)**: AWS KMS signing integration.
+- **[Audit Verify Command](docs/audit-verify-command.md)**: Flag reference, verification steps, and expected output for `audit:verify`.
+- **[Audit Bundle Contents](docs/audit-bundle-contents.md)**: `.auditbundle` ZIP format, manifest schema, and public key catalog.
+- **[Audit Verify Policy](docs/audit-verify-policy.md)**: Trust policy configuration for `audit:verify` and `bundle:verify`.
 - **[Canonicalization](docs/audit-canonicalization.md)**: Deterministic JSON serialization for audit log hashing.
 - **[Trace Profiling](docs/trace-profiling.md)**: CPU/memory flamegraph generation from contract traces.
 - **[Trace Export Validation](docs/trace-export-validation.md)**: Validated `--trace-output` and format options.
 - **[Incremental Trace Refresh](docs/incremental-trace-refresh.md)**: Incremental trace viewer state persistence.
 - **[Snapshot Deduplication](docs/snapshot-deduplication.md)**: How ledger snapshots are deduplicated.
+- **[Snapshot Integrity](docs/snapshot-integrity.md)**: Integrity checks run on snapshot files at load time.
+- **[Sandboxed Replay](docs/sandboxed-replay.md)**: Isolated WASM replay in a sandboxed environment.
+- **[Deterministic Replay](docs/deterministic-replay.md)**: Using `--deterministic` and `--deterministic-seed` for reproducible results.
+- **[Environment Variables](docs/environment-variables.md)**: Full reference for every `GLASSBOX_*` environment variable.
+- **[Exit Codes](docs/exit-codes.md)**: Stable exit code reference for scripting and CI.
 - **[Binding Validation](docs/binding-validation.md)**: ABI binding generation and validation.
 - **[Runtime Binding Validation](docs/runtime-binding-validation.md)**: Runtime validators for command inputs, trace payloads, audit records, and session envelopes.
-- **[Sandboxed Replay](docs/sandboxed-replay.md)**: Isolated WASM replay in a sandboxed environment.
 - **[Session Bookmarking](docs/session-bookmarking.md)**: Persistent session management and bookmarks.
 - **[Security Warnings](docs/security-warnings.md)**: Deprecated host functions and security findings.
 - **[Telemetry Metadata](docs/telemetry-metadata.md)**: What telemetry data is collected and how.
