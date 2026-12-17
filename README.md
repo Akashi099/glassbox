@@ -10,7 +10,7 @@
 
 The primary goal of `Glassbox` is to eliminate the opaque "black box" experience of failed Stellar smart contract transactions. By providing local-first, high-fidelity replay and tracing, `Glassbox` maps generic network errors back to human-readable diagnostic events and source code.
 
-**Core Features (Planned):**
+**Core Features:**
 
 1.  **Transaction Replay**: Fetch a failed transaction's envelope and ledger state from an RPC provider.
 2.  **Local Simulation**: Re-execute the transaction logically in a local environment.
@@ -26,15 +26,24 @@ The primary goal of `Glassbox` is to eliminate the opaque "black box" experience
 Fetches a transaction envelope from the Stellar network and simulates it locally.
 
 ```bash
-# Debug on mainnet (network is auto-detected when the flag is omitted)
-glassbox debug <transaction-hash>
-
-# Debug explicitly on testnet
+# Debug on testnet (Stellar public testnet RPC endpoint)
+# Assumes: GLASSBOX_NETWORK or --network not set defaults to testnet per glassbox.example.toml
 glassbox debug --network testnet <transaction-hash>
 
-# Debug with a custom RPC endpoint
-glassbox debug --network testnet --rpc-url https://soroban-testnet.stellar.org <transaction-hash>
+# Debug with the explicit public testnet RPC URL
+glassbox debug --network testnet \
+  --rpc-url https://soroban-testnet.stellar.org \
+  <transaction-hash>
+
+# Debug on mainnet (Stellar public network)
+# Assumes: a mainnet RPC URL is configured via GLASSBOX_RPC_URL or rpc_url in Glassbox.toml
+glassbox debug --network mainnet <transaction-hash>
 ```
+
+> **Configuration precedence:** CLI flags win over environment variables, which win over the
+> config file (`Glassbox.toml`), which win over built-in defaults. See
+> [docs/environment-variables.md](docs/environment-variables.md#configuration-precedence)
+> for the full order.
 
 Debug an offline envelope from a local XDR file (no RPC required):
 
@@ -48,7 +57,7 @@ Or from a JSON envelope file:
 glassbox debug --json-file tx.json
 ```
 
-Expected output:
+Expected output (testnet success):
 
 ```
 Debugging transaction: 5c0a...
@@ -68,6 +77,23 @@ Transaction fetched successfully. Envelope size: 312 bytes
 Session created: sess_abc123
 Run 'glassbox session save' to persist this session.
 ```
+
+After debugging, clean up cached RPC entries to reclaim disk space:
+
+```bash
+# Remove all cached testnet RPC entries
+glassbox cache rpc --network testnet
+
+# Or clear the full cache (all networks)
+glassbox cache clear --force
+```
+
+> **Sensitive data notice:** Traces and sessions record transaction envelopes, ledger
+> state snapshots, and execution events. This data may include contract inputs, storage
+> values, and account identifiers from the replayed transaction. Do not share raw trace
+> files or session exports with untrusted parties without reviewing their contents first.
+> Use `glassbox session share --redact strict` to strip identifying fields before export.
+> Audit bundles carry the same caution — see [Audit Bundle: Pack and Verify](#audit-bundle-pack-and-verify).
 
 ### Local WASM Replay
 
@@ -391,7 +417,13 @@ These flags are accepted by every subcommand:
 | `--profile` | — | Enable CPU/memory profiling and write a flamegraph |
 | `--json` / `--format json` | — | Machine-readable JSON output for automation |
 
-See [docs/environment-variables.md](docs/environment-variables.md) for the full list of
+**When the same setting appears in more than one place, the first non-empty source wins:**
+CLI flag → environment variable → config file (`Glassbox.toml`) → built-in default.
+See [docs/environment-variables.md](docs/environment-variables.md#configuration-precedence)
+for the full reference and [docs/config-show.md](docs/config-show.md) for `glassbox config show`
+which reports the active value and its source for every setting.
+
+See also [docs/environment-variables.md](docs/environment-variables.md) for the full list of
 environment variables and [docs/exit-codes.md](docs/exit-codes.md) for all exit codes.
 
 ### Source Mapping
@@ -517,6 +549,12 @@ glassbox protocol:unregister
 An audit bundle is a `.auditbundle` ZIP archive that groups one or more signed audit log
 files with a public key catalog and a SHA-256 integrity manifest. It is the portable
 artifact for sharing, archiving, or reviewing a set of signed simulation records.
+
+> **Sensitive data notice:** Audit bundles contain signed simulation payloads. Those
+> payloads may include transaction data, contract state, and execution events captured
+> during a debug session. Treat `.auditbundle` files as confidential and restrict
+> access to them accordingly. The signing key (private PEM or HSM key object) must be
+> kept outside version control at all times.
 
 #### Generating a signing key pair
 
