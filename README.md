@@ -449,11 +449,30 @@ We are building this open-source to help the entire Stellar community. All contr
 
 ### Prerequisites
 
-- Go 1.26+
-- Rust 1.86.0+ (for building the simulator binary)
-- Node.js 20+ (for TypeScript development)
-- Stellar CLI (for comparing results)
-- `make` (for running standard development tasks)
+| Tool | Minimum version | Purpose | Version pin source |
+|------|----------------|---------|--------------------|
+| Go | 1.26 | CLI build and tests | `go.mod` |
+| Rust | 1.86.0 | Simulator binary | `rust-toolchain.toml` |
+| Node.js | 20 | TypeScript build and tests | `package.json` `engines` |
+| Stellar CLI | latest stable | Comparing simulation results | — |
+| `make` | any GNU Make | Standard development tasks | — |
+
+Verify your installed versions before building:
+
+```bash
+go version          # must report go1.26 or later
+rustc --version     # must report 1.86.0 or later
+node --version      # must report v20 or later
+```
+
+The Rust toolchain is pinned in `rust-toolchain.toml`. Running any `cargo` command inside the
+`simulator/` directory will prompt `rustup` to install the exact pinned version (`1.86.0`) if it
+is not already present — no manual `rustup install` step is required.
+
+> **Windows note**: `make` is not installed by default on Windows. Install it via
+> [Chocolatey](https://chocolatey.org/) (`choco install make`) or
+> [Scoop](https://scoop.sh/) (`scoop install make`), or run the underlying
+> `go build` / `cargo build` commands directly (see [Building for a specific OS](#building-for-a-specific-os)).
 
 ### Platform Support
 
@@ -479,6 +498,45 @@ make release-windows  # Windows amd64
     git clone https://github.com/dotandev/glassbox.git
     cd glassbox
     ```
+
+    **Setting PATH and GLASSBOX variables**
+
+    After building, add the binary to your PATH so you can call `glassbox` from any directory.
+    Choose the block that matches your shell.
+
+    *Bash / zsh (Linux and macOS):*
+    ```bash
+    # Add the repo's bin/ directory to PATH for the current shell session
+    export PATH="$PWD/bin:$PATH"
+
+    # Persist across sessions — append to ~/.bashrc or ~/.zshrc
+    echo 'export PATH="$HOME/glassbox/bin:$PATH"' >> ~/.bashrc
+
+    # Optional: point Glassbox at a custom RPC endpoint for the session
+    export GLASSBOX_RPC_URL="https://soroban-testnet.stellar.org"
+    export GLASSBOX_NETWORK="testnet"
+    ```
+
+    *PowerShell (Windows):*
+    ```powershell
+    # Add the repo's bin\ directory to PATH for the current session
+    $env:PATH = "$PWD\bin;$env:PATH"
+
+    # Persist across sessions (writes to your PowerShell profile)
+    Add-Content $PROFILE "`n`$env:PATH = `"$HOME\glassbox\bin;`$env:PATH`""
+
+    # Optional: point Glassbox at a custom RPC endpoint for the session
+    $env:GLASSBOX_RPC_URL  = "https://soroban-testnet.stellar.org"
+    $env:GLASSBOX_NETWORK  = "testnet"
+    ```
+
+    All `GLASSBOX_*` environment variables listed in
+    [`docs/environment-variables.md`](docs/environment-variables.md) follow the same
+    `export VAR=value` / `$env:VAR = "value"` pattern. CLI flags always take precedence
+    over environment variables; environment variables take precedence over the config
+    file (`~/.Glassbox/config.toml`). See
+    [Configuration Precedence](docs/environment-variables.md#configuration-precedence)
+    for the full order.
 
 2.  Install dependencies:
     ```bash
@@ -768,6 +826,38 @@ Expected outcomes:
 | `make test` | Exits `0`; all Go packages pass |
 | `./scripts/check-readme-commands.sh` | Exits `0` with no unknown command references |
 
+**Documentation checks**
+
+Run these before opening a PR that touches `README.md` or any docs file:
+
+```bash
+# Validate docs: determinism, internal links, and flag cross-references
+make validate-docs
+
+# Run only the broken-link check
+make validate-docs-links
+
+# Run only the flag smoke-check (confirms CLI flags in docs exist on the binary)
+make validate-docs-flags
+```
+
+On Windows, invoke the underlying script directly if `make` is not available:
+
+```powershell
+bash scripts/validate-docs.sh          # full check (requires Git Bash or WSL)
+bash scripts/validate-docs.sh --links  # links only
+bash scripts/validate-docs.sh --flags  # flags only
+```
+
+| Check | What it verifies |
+|-------|-----------------|
+| `validate-docs` (full) | Deterministic output, no broken relative links, all documented flags present on the built binary |
+| `validate-docs-links` | Every `[text](path)` relative link in `docs/` resolves to an existing file |
+| `validate-docs-flags` | Every flag mentioned in docs exists in `glassbox --help` output |
+| `check-readme-commands.sh` | Every `glassbox <subcommand>` reference in `README.md` matches the live CLI surface |
+
+If `validate-docs-flags` requires the binary, build it first with `go build -o bin/glassbox ./cmd/glassbox` (or `go build -o bin\glassbox.exe .\cmd\glassbox` on Windows) before running the check.
+
 If a focused command fails, re-run it on an unmodified checkout to confirm whether the
 failure is pre-existing before attributing it to your change. Record any pre-existing
 failure separately rather than mixing it into an unrelated PR.
@@ -869,6 +959,9 @@ go tool pprof cpu.prof
 ```
 
 #### Building for a specific OS
+
+**Bash / zsh (Linux and macOS):**
+
 ```bash
 # Linux amd64
 GOOS=linux GOARCH=amd64 go build -o glassbox-linux-amd64 ./cmd/glassbox
@@ -882,9 +975,32 @@ GOOS=darwin GOARCH=amd64 go build -o glassbox-darwin-amd64 ./cmd/glassbox
 # macOS arm64 (Apple Silicon)
 GOOS=darwin GOARCH=arm64 go build -o glassbox-darwin-arm64 ./cmd/glassbox
 
-# Windows amd64
+# Windows amd64 (cross-compile from Linux/macOS)
 GOOS=windows GOARCH=amd64 go build -o glassbox-windows-amd64.exe ./cmd/glassbox
 ```
+
+**PowerShell (Windows — native build):**
+
+On Windows, environment variables are set per-statement with `$env:` rather than as
+inline prefixes. `CGO_ENABLED=0` is recommended to avoid a C compiler dependency:
+
+```powershell
+# Native Windows amd64 build
+$env:GOOS = "windows"; $env:GOARCH = "amd64"; $env:CGO_ENABLED = "0"
+go build -o bin\glassbox.exe .\cmd\glassbox
+
+# Cross-compile for Linux from Windows (requires Go cross-compilation support)
+$env:GOOS = "linux"; $env:GOARCH = "amd64"; $env:CGO_ENABLED = "0"
+go build -o bin\glassbox-linux-amd64 .\cmd\glassbox
+
+# Reset to native defaults after cross-compiling
+Remove-Item Env:\GOOS, Env:\GOARCH
+```
+
+> `CGO_ENABLED=0` produces a fully static binary and removes the dependency on a C
+> toolchain (`gcc`/`cc`). This matches the flags used by the CI release pipeline
+> (`release-windows` Makefile target). If you intentionally need CGO, omit the flag
+> and ensure a compatible C compiler is on your PATH.
 
 #### Cleaning build artifacts
 ```bash
