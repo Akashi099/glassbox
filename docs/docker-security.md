@@ -264,6 +264,186 @@ docker inspect glassbox:local \
   --format '{{json .Config.Labels}}' | python3 -m json.tool
 ```
 
+## Troubleshooting
+
+### Mount failures
+
+**Symptom**: `docker compose run` exits immediately with a permission error on `/app/cache` or `/app/sessions`, or the volume appears empty on every restart.
+
+Cause: the named volume was created before the ownership fix landed, so the directory inside the volume is owned by `root` instead of `glassbox` (UID 10001).
+
+```bash
+# Confirm the ownership inside the volume
+docker run --rm -v glassbox-cache:/app/cache alpine stat -c "%u:%g %n" /app/cache
+# Should print: 10001:10001 /app/cache
+# If it prints 0:0 the volume needs to be re-created.
+```
+
+To fix, remove and re-create the affected volumes. This discards cached data — session data in `/app/sessions` should be backed up first if it contains in-progress debug bundles.
+
+```bash
+docker compose down -v        # removes named volumes
+docker compose up --build     # recreates volumes with correct ownership
+```
+
+For bind mounts, set ownership on the host before starting the container:
+
+```bash
+mkdir -p ./cache ./sessions
+chown 10001:10001 ./cache ./sessions
+```
+
+---
+
+**Symptom**: `--read-only` flag causes the process to crash with `read-only file system` on a path that is not `/app/cache`, `/app/sessions`, or `/tmp`.
+
+Glassbox writes only to those three paths at runtime. If another path is being written to, it is a bug — open an issue with the full path from the error. As a temporary workaround, add a tmpfs for the offending path:
+
+```yaml
+# docker-compose.override.yml
+services:
+  glassbox:
+    tmpfs:
+      - /path/that/crashed:size=16m,mode=1777
+```
+
+---
+
+### Secret injection failures
+
+**Symptom**: `config show --json` shows `"rpc_token": ""` even though `GLASSBOX_RPC_TOKEN` is set in the shell.
+
+The variable must be explicitly forwarded to the container. `docker compose run` does not inherit all host environment variables by default.
+
+```bash
+# Wrong — variable is in the shell but not forwarded
+docker compose --profile debug run --rm glassbox-debug debug <tx-hash>
+
+# Correct — forward with -e
+docker compose --profile debug run --rm \
+  -e GLASSBOX_RPC_TOKEN \
+  glassbox-debug debug <tx-hash>
+```
+
+Confirm without printing the value:
+
+```bash
+docker compose --profile debug run --rm \
+  -e GLASSBOX_RPC_TOKEN \
+  glassbox-debug config show --json | python3 -c \
+  "import sys,json; d=json.load(sys.stdin); print('set' if d.get('rpc_token') else 'MISSING')"
+```
+
+---
+
+**Symptom**: Container works locally but `GLASSBOX_RPC_TOKEN` is empty in CI.
+
+Check that the CI secret is mapped to the step's environment. For GitHub Actions the secret must be explicitly declared under `env:`:
+
+```yaml
+- name: Run debug
+  env:
+    GLASSBOX_RPC_TOKEN: ${{ secrets.GLASSBOX_RPC_TOKEN }}
+  run: |
+    docker compose --profile debug run --rm \
+      -e GLASSBOX_RPC_TOKEN \
+      glassbox-debug debug --network testnet $TX_HASH
+```
+
+Secrets not declared under `env:` are not visible to child processes, including Docker.
+
+---
+
+### Architecture mismatches
+
+**Symptom**: `exec format error` when the container starts on an `arm64` host.
+
+The image must be built for the target architecture. The multi-stage Dockerfile cross-compiles both Go and Rust binaries when `TARGETARCH` is passed to `docker buildx build`:
+
+```bash
+# Build for arm64 on an amd64 host
+docker buildx build \
+  --platform linux/arm64 \
+  --load \
+  -t glassbox:local-arm64 .
+```
+
+Verify the architecture before deploying:
+
+```bash
+docker inspect glassbox:local-arm64 \
+  --format '{{.Architecture}}'
+# Expected: arm64
+```
+
+**Assumption**: `docker buildx` with the `docker-container` driver is available. Install Docker Buildx 0.9+ if `buildx` is not recognised.
+
+---
+
+**Symptom**: `illegal instruction` or silent crash on startup.
+
+This usually means an `amd64` image is running on `arm64` without QEMU emulation available, or the binary was compiled with CPU flags the host does not support. Rebuild with the explicit `--platform` flag above. If the host is `amd64`, confirm no `GOARCH=arm64` override leaked into the build environment:
+
+```bash
+docker inspect glassbox:local --format '{{.Architecture}}'
+# Should match the host: amd64
+```
+
+---
+
+### Host/container UID mismatch
+
+**Symptom**: Bind-mounted files and directories are owned by an unexpected UID on the host (e.g. `10001` instead of your own user), or the container cannot read a file you created on the host.
+
+The container runs as UID **10001**. When a named volume or bind mount is first created by the container, the host sees those files owned by UID 10001. When a file is created on the host by your own user (e.g. UID 1000) and bind-mounted into the container, the container sees it as owned by a different UID and may lack read or write access.
+
+**Diagnosis**
+
+```bash
+# What UID does the container process run as?
+docker compose run --rm glassbox id
+# uid=10001(glassbox) gid=10001(glassbox)
+
+# What UID owns a bind-mounted file on the host?
+ls -ln ./sessions
+# If the owner column is not 10001, there is a mismatch.
+```
+
+**Resolution — bind mounts**
+
+Set ownership on the host to UID/GID 10001 before starting the container:
+
+```bash
+chown -R 10001:10001 ./cache ./sessions
+```
+
+If you need to edit those files from your own user account, use `sudo` on the host or change ownership back when the container is not running. Do not change the UID inside the container — it must stay at 10001 for read-only filesystem operation and predictable volume permissions.
+
+**Resolution — named volumes**
+
+Named volumes are managed by Docker and created with root ownership by default. The `Dockerfile` pre-creates `/app/cache` and `/app/sessions` with `chown glassbox:glassbox` before the `VOLUME` declaration, so a fresh volume inherits that ownership automatically. If a volume was created before this fix (older image), re-create it:
+
+```bash
+docker compose down -v
+docker compose up --build
+```
+
+**Resolution — Docker Desktop on macOS/Windows**
+
+Docker Desktop uses a Linux VM, so UIDs on the host filesystem and inside the container are independent. Bind mounts go through a translation layer that remaps ownership. If you see permission errors with bind mounts on Docker Desktop, prefer named volumes (`-v glassbox-cache:/app/cache`) over bind mounts; the ownership inside the volume is set by the container and is not affected by the host UID.
+
+**Identifying the failing path**
+
+When the container exits with a permission error, check the logs for the full path:
+
+```bash
+docker compose logs glassbox 2>&1 | grep -i "permission denied"
+```
+
+Then compare the UID in `ls -ln <that-path>` on the host against 10001. Any mismatch is the cause.
+
+---
+
 ## Security checklist
 
 - [ ] Image runs as UID 10001 (non-root)
