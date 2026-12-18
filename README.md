@@ -962,6 +962,42 @@ make release-windows  # Windows amd64
     make rust-test
     ```
 
+### Build Output Locations
+
+The table below maps each build command to the directory where its outputs land.
+All paths are relative to the repository root.
+
+| Command | Output path | Contents |
+|---------|-------------|----------|
+| `go build -o bin/glassbox ./cmd/glassbox` | `bin/` | Development CLI binary (`glassbox` / `glassbox.exe`) |
+| `make build` | `bin/` | Same as above — `bin/glassbox` |
+| `make release-linux` | `dist/release/` | `glassbox-linux-amd64`, `glassbox-linux-arm64` |
+| `make release-darwin` | `dist/release/` | `glassbox-darwin-amd64`, `glassbox-darwin-arm64` |
+| `make release-windows` | `dist/release/` | `glassbox-windows-amd64.exe` |
+| `make package` | `dist/release/` | Per-binary `.tar.gz` / `.zip` archives, `checksums.sha256`, `version.txt` |
+| `cd simulator && cargo build --release` | `simulator/target/release/` | `glassbox-sim` Rust simulator binary |
+| `make rust-build` | `simulator/target/release/` | Same as above |
+| `npm run build` / `make ts-build` | `dist/` | Compiled TypeScript / Node artifacts |
+| `go build -o bin/generate-xdr-snapshot ./cmd/generate-xdr-snapshot` | `bin/` | XDR snapshot generator utility |
+
+**Notes:**
+
+- `dist/release/` is created automatically by the `release-*` and `package` Make targets. The `DIST_DIR` variable can override it: `make release-linux DIST_DIR=out/linux`.
+- `bin/` is excluded from version control via `.gitignore`. It is cleaned by `make clean` (`rm -rf bin/`).
+- `simulator/target/` is Cargo's standard output directory and is excluded from version control. Clean it with `cargo clean` inside `simulator/` or `make clean` (which also runs `go clean -cache`).
+- The `dist/` TypeScript output is separate from the `dist/release/` Go release directory. `make ts-build` writes to `dist/`; `make release-*` writes to `dist/release/`.
+- `glassbox doctor --fix` locates the simulator binary by searching `simulator/target/release/glassbox-sim` relative to the repository root, then copies it to the system path reported by `glassbox doctor`.
+
+**Runtime cache directories** (created by `glassbox init`, not by builds):
+
+| Path | Purpose |
+|------|---------|
+| `.glassbox/cache/` | Transaction and ledger cache |
+| `.glassbox/snapshots/` | Saved ledger state snapshots |
+| `.glassbox/traces/` | Exported trace files |
+
+See [docs/ci-artifacts.md](docs/ci-artifacts.md) for the CI artifact layout and [docs/reproducible-builds.md](docs/reproducible-builds.md) for how release binaries in `dist/release/` are made byte-identical across machines.
+
 ## Development
 
 ### Code Quality & Linting
